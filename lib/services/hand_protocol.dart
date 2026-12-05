@@ -4,10 +4,13 @@ import 'dart:convert';
 /// LiveKit data xabarlari orqali "hand" mavzusida yuboriladi.
 ///
 /// O'quvchi → o'qituvchi: {"type":"raise"} yoki {"type":"lower"}
+/// O'quvchi → o'qituvchi (holat): {"type":"status","dnd":true,"pin":true},
+///   {"type":"away"} (ilovadan chiqdi), {"type":"back"} (qaytdi)
 /// O'qituvchi → o'quvchi: {"type":"allow"} yoki {"type":"revoke"}
 const String kHandTopic = 'hand';
 
-List<int> handMessage(String type) => utf8.encode(jsonEncode({'type': type}));
+List<int> handMessage(String type, [Map<String, Object?> extra = const {}]) =>
+    utf8.encode(jsonEncode({'type': type, ...extra}));
 
 String? parseHandMessage(List<int> data) {
   try {

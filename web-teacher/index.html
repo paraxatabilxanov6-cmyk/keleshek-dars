@@ -85,6 +85,7 @@
     </div>
     <strong>Darsdagi o'quvchilar: <span id="count">0</span></strong>
     <ul id="students"></ul>
+    <p class="note">🔕 — xabarnomalar o'chirilgan &nbsp; 📌 — ekran qulflangan &nbsp; ⚠️ — e'tibor bering</p>
   </aside>
 </main>
 
@@ -96,7 +97,8 @@ const $ = (id) => document.getElementById(id);
 let room = null;
 const HAND_TOPIC = 'hand';
 const queue = new Map();   // identity -> vaqt
-let speaker = null;        // hozir gapirayotgan o'quvchi identity
+let speaker = null;
+const states = new Map();  // identity -> {dnd, pin, away}        // hozir gapirayotgan o'quvchi identity
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 function sendHand(identity, type) {
@@ -154,7 +156,12 @@ function onData(payload, participant, kind, topic) {
   const id = participant.identity;
   if (msg.type === 'raise') { if (!queue.has(id) && speaker !== id) queue.set(id, Date.now()); }
   if (msg.type === 'lower') { queue.delete(id); if (speaker === id) speaker = null; }
-  renderQueue();
+  const st = states.get(id) || {};
+  if (msg.type === 'status') { st.dnd = !!msg.dnd; st.pin = !!msg.pin; }
+  if (msg.type === 'away') st.away = true;
+  if (msg.type === 'back') st.away = false;
+  states.set(id, st);
+  renderQueue(); renderStudents();
 }
 
 const audioBox = document.createElement('div');
@@ -167,6 +174,7 @@ function onTrackUnsubscribed(track) { track.detach().forEach(el => el.remove());
 
 function onLeft(p) {
   queue.delete(p.identity);
+  states.delete(p.identity);
   if (speaker === p.identity) speaker = null;
   renderQueue(); renderStudents();
 }
@@ -202,10 +210,19 @@ function renderStudents() {
   if (!room) { $('count').textContent = '0'; return; }
   const students = [...room.remoteParticipants.values()].filter(p => !p.identity.startsWith('oqituvchi'));
   $('count').textContent = students.length;
-  students.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  const away = (p) => (states.get(p.identity) || {}).away ? 0 : 1;
+  students.sort((a, b) => away(a) - away(b) || (a.name || '').localeCompare(b.name || ''));
   for (const p of students) {
     const li = document.createElement('li');
-    li.textContent = p.name || p.identity;
+    const st = states.get(p.identity) || {};
+    let marks = '';
+    if (st.away) { marks = " ⚠️ ilovadan chiqdi"; li.style.background = '#ffe3e3'; }
+    else {
+      if (st.dnd === false) marks += " ⚠️ xabarnomalar yoqiq";
+      if (st.dnd) marks += ' 🔕';
+      if (st.pin) marks += ' 📌';
+    }
+    li.textContent = (p.name || p.identity) + marks;
     list.appendChild(li);
   }
 }
@@ -289,7 +306,7 @@ $('end').onclick = async () => {
   if (!confirm('Darsni tugatasizmi?')) return;
   await room.disconnect();
   room = null;
-  queue.clear(); speaker = null; renderQueue();
+  queue.clear(); states.clear(); speaker = null; renderQueue();
   $('lesson').classList.add('hidden');
   $('setup').classList.remove('hidden');
   $('start').disabled = false;

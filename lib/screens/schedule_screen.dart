@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/lessons.dart';
+import '../services/focus_service.dart';
 import '../theme.dart';
 import 'lesson_room_screen.dart';
 import 'login_screen.dart';
@@ -47,7 +48,36 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     );
   }
 
-  void _join(LessonSlot slot) {
+  Future<void> _join(LessonSlot slot) async {
+    // Dars paytida xabarnomalar kelmasligi uchun ruxsat majburiy.
+    if (!await FocusService.hasDndAccess()) {
+      if (!mounted) return;
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Bitta ruxsat kerak'),
+          content: const Text(
+            "Dars paytida telefoningizga xabarnomalar kelmasligi uchun "
+            "ilovaga \"Bezovta qilmang\" ruxsatini bering.\n\n"
+            "Ochilgan ro'yxatdan \"Keleshek Dars\"ni topib, yoqing. "
+            "Keyin ilovaga qaytib, yana \"Darsga kirish\"ni bosing.",
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Bekor qilish'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Sozlamalarni ochish'),
+            ),
+          ],
+        ),
+      );
+      if (open == true) await FocusService.openDndSettings();
+      return;
+    }
+    if (!mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => LessonRoomScreen(

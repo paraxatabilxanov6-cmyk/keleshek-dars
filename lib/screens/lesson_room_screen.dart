@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
@@ -5,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../config.dart';
+import '../services/focus_service.dart';
 import '../services/hand_protocol.dart';
 import '../services/token_service.dart';
 import '../theme.dart';
@@ -32,7 +35,8 @@ class LessonRoomScreen extends StatefulWidget {
   State<LessonRoomScreen> createState() => _LessonRoomScreenState();
 }
 
-class _LessonRoomScreenState extends State<LessonRoomScreen> {
+class _LessonRoomScreenState extends State<LessonRoomScreen>
+    with WidgetsBindingObserver {
   Room? _room;
   EventsListener<RoomEvent>? _listener;
   _Status _status = _Status.connecting;
@@ -40,10 +44,14 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
   _Hand _hand = _Hand.down;
   bool _fullscreen = false;
   final _zoom = TransformationController();
+  bool _dnd = false;
+  bool _pinned = false;
+  Timer? _pinTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WakelockPlus.enable();
     _connect();
   }
@@ -77,6 +85,15 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
           }
         });
       });
+      listener.on<ParticipantConnectedEvent>((event) {
+        if (event.participant.identity.startsWith(kTeacherIdentityPrefix)) {
+          // O'qituvchi keyinroq kirsa ham holatimizni ko'rsin.
+          Future.delayed(const Duration(seconds: 1), () {
+            _sendStatus();
+            if (_hand == _Hand.up) _send('raise');
+          });
+        }
+      });
       listener.on<DataReceivedEvent>((event) {
         if (event.topic != kHandTopic) return;
         final from = event.participant?.identity ?? '';
@@ -98,6 +115,7 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
         _listener = listener;
         _status = _Status.connected;
       });
+      await _enterFocus();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -107,12 +125,42 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
     }
   }
 
-  Future<void> _send(String type) async {
+  Future<void> _send(String type, [Map<String, Object?> extra = const {}]) async {
     final lp = _room?.localParticipant;
     if (lp == null) return;
     try {
-      await lp.publishData(handMessage(type), reliable: true, topic: kHandTopic);
+      await lp.publishData(handMessage(type, extra),
+          reliable: true, topic: kHandTopic);
     } catch (_) {}
+  }
+
+  Future<void> _sendStatus() => _send('status', {'dnd': _dnd, 'pin': _pinned});
+
+  /// "Bezovta qilmang"ni yoqadi va ekranni ilovaga qulflaydi.
+  Future<void> _enterFocus() async {
+    _dnd = await FocusService.enableDnd();
+    await FocusService.startPin();
+    _pinTimer?.cancel();
+    _pinTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final pinned = await FocusService.isPinned();
+      if (pinned != _pinned) {
+        if (mounted) setState(() => _pinned = pinned);
+        _sendStatus();
+      }
+    });
+    if (mounted) setState(() {});
+    await _sendStatus();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_status != _Status.connected) return;
+    if (state == AppLifecycleState.paused) {
+      _send('away');
+    } else if (state == AppLifecycleState.resumed) {
+      _send('back');
+      _sendStatus();
+    }
   }
 
   void _toast(String text) {
@@ -182,6 +230,10 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pinTimer?.cancel();
+    FocusService.disableDnd();
+    FocusService.stopPin();
     WakelockPlus.disable();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -384,6 +436,20 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
     );
   }
 
+  Widget _focusLine() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(
+        [
+          _dnd ? "🔕 Xabarnomalar o'chirilgan" : "⚠️ Xabarnomalar o'chirilmadi",
+          if (_pinned) '📌 Ekran qulflangan',
+        ].join('   '),
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: Colors.white54, fontSize: 12),
+      ),
+    );
+  }
+
   Widget _buildFullscreen() {
     return Scaffold(
       backgroundColor: Colors.black,
@@ -457,6 +523,7 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
                 ),
               const SizedBox(height: 10),
               _micLine(),
+              if (live) _focusLine(),
               const SizedBox(height: 10),
               _handButton(),
               const SizedBox(height: 10),
