@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/lessons.dart';
 import '../services/focus_service.dart';
+import '../services/update_service.dart';
 import '../theme.dart';
 import 'lesson_room_screen.dart';
 import 'login_screen.dart';
@@ -27,6 +28,9 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
   void initState() {
     super.initState();
     _now = DateTime.now();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) promptUpdateIfAvailable(context);
+    });
     // Har 20 soniyada vaqtni yangilaymiz, tugma o'z vaqtida ochilishi uchun.
     _timer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted) setState(() => _now = DateTime.now());
@@ -134,6 +138,12 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
             slot: slot,
             now: _now,
             onJoin: () => _join(slot),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Versiya: ${kBuildNumber == 0 ? '-' : kBuildNumber}',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
           ),
         ],
       ),

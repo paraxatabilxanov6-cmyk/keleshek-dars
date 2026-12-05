@@ -32,7 +32,7 @@ jobs:
         run: |
           sed -i 's/android:label="[^"]*"/android:label="Keleshek Dars"/' android/app/src/main/AndroidManifest.xml
           M=android/app/src/main/AndroidManifest.xml
-          for perm in ACCESS_NOTIFICATION_POLICY INTERNET ACCESS_NETWORK_STATE CHANGE_NETWORK_STATE MODIFY_AUDIO_SETTINGS RECORD_AUDIO BLUETOOTH_CONNECT WAKE_LOCK; do
+          for perm in REQUEST_INSTALL_PACKAGES ACCESS_NOTIFICATION_POLICY INTERNET ACCESS_NETWORK_STATE CHANGE_NETWORK_STATE MODIFY_AUDIO_SETTINGS RECORD_AUDIO BLUETOOTH_CONNECT WAKE_LOCK; do
             grep -q "android.permission.$perm\"" $M || \
               sed -i "s#<application#<uses-permission android:name=\"android.permission.$perm\"/>\n    <application#" $M
           done
@@ -41,6 +41,16 @@ jobs:
           for G in android/app/build.gradle.kts android/app/build.gradle; do
             [ -f $G ] && sed -i -E 's/minSdk( = |Version )flutter\.minSdkVersion/minSdk\1 24/' $G && grep -n "minSdk" $G || true
           done
+
+      # Doimiy imzo: har bir versiya avvalgisining ustidan "Yangilash" bo'lib o'rnatiladi.
+      - name: Imzo kaliti
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then echo "::error::ANDROID_KEYSTORE secret qo'shilmagan"; exit 1; fi
+          mkdir -p ~/.android
+          echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android | grep -i fingerprint
 
       - run: flutter pub get
 
@@ -51,7 +61,7 @@ jobs:
         run: flutter test
 
       - name: APK yig'ish
-        run: flutter build apk --release --split-per-abi --dart-define=LIVEKIT_TOKEN_SERVER_ID=${{ secrets.LIVEKIT_TOKEN_SERVER_ID }}
+        run: flutter build apk --release --split-per-abi --build-number=${{ github.run_number }} --dart-define=BUILD_NUMBER=${{ github.run_number }} --dart-define=LIVEKIT_TOKEN_SERVER_ID=${{ secrets.LIVEKIT_TOKEN_SERVER_ID }}
 
       - name: APK nomini o'zgartirish
         run: |

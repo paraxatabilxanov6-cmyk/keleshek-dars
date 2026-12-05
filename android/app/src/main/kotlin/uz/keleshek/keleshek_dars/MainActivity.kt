@@ -53,6 +53,7 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                         "isPinned" -> result.success(isPinned())
+                        "abi" -> result.success(Build.SUPPORTED_ABIS.firstOrNull() ?: "")
                         else -> result.notImplemented()
                     }
                 } catch (e: Exception) {
