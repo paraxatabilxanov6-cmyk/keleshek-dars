@@ -1,0 +1,62 @@
+name: APK yig'ish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # Android papkasini yaratadi (mavjud fayllarga tegmaydi).
+      - name: Android loyihasini yaratish
+        run: flutter create --platforms=android --org uz.keleshek --project-name keleshek_dars .
+
+      - name: Ilova nomi
+        run: |
+          sed -i 's/android:label="[^"]*"/android:label="Keleshek Dars"/' android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml || \
+            sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+
+      - run: flutter pub get
+
+      - name: Ilova belgisi (logotip)
+        run: dart run flutter_launcher_icons
+
+      - name: Testlar
+        run: flutter test
+
+      - name: APK yig'ish
+        run: flutter build apk --release
+
+      - name: APK nomini o'zgartirish
+        run: cp build/app/outputs/flutter-apk/app-release.apk keleshek-dars.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keleshek-dars-apk
+          path: keleshek-dars.apk
+
+      - name: Yuklab olish uchun Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Keleshek Dars — ${{ github.run_number }}-versiya
+          body: Telefonga o'rnatish uchun pastdagi keleshek-dars.apk faylini yuklab oling.
+          files: keleshek-dars.apk
