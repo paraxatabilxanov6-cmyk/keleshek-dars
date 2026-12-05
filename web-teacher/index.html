@@ -36,6 +36,13 @@
   ul { list-style:none; padding:0; margin:8px 0 0; max-height:60vh; overflow:auto; }
   li { padding:8px 10px; border-radius:10px; background:#f6f7fb; margin-bottom:6px; font-size:15px; }
   .hidden { display:none; }
+  .queue { margin-bottom:14px; }
+  .queue li { display:flex; align-items:center; gap:8px; background:#fff7e6; border:1px solid #f1d49a; }
+  .queue li.speaking { background:#e8f8ee; border-color:#8fd3a7; }
+  .queue li span { flex:1; }
+  .queue button { padding:8px 12px; font-size:14px; }
+  .ok { background:#1f9d55; color:#fff; }
+  .empty { color:#888; font-size:14px; margin:6px 0 0; }
   .note { font-size:13px; color:#777; margin-top:8px; }
 </style>
 </head>
@@ -71,6 +78,11 @@
   </section>
 
   <aside class="card">
+    <div class="queue">
+      <strong>✋ Savol berish navbati: <span id="qcount">0</span></strong>
+      <ul id="queue"></ul>
+      <p class="empty" id="qempty">Hozircha hech kim qo'l ko'tarmadi</p>
+    </div>
     <strong>Darsdagi o'quvchilar: <span id="count">0</span></strong>
     <ul id="students"></ul>
   </aside>
@@ -82,6 +94,82 @@ const TOKEN_URL = 'https://cloud-api.livekit.io/api/v2/sandbox/connection-detail
 const LK = window.LivekitClient;
 const $ = (id) => document.getElementById(id);
 let room = null;
+const HAND_TOPIC = 'hand';
+const queue = new Map();   // identity -> vaqt
+let speaker = null;        // hozir gapirayotgan o'quvchi identity
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+function sendHand(identity, type) {
+  if (!room) return;
+  room.localParticipant.publishData(enc.encode(JSON.stringify({ type })),
+    { reliable: true, topic: HAND_TOPIC, destinationIdentities: [identity] }).catch(() => {});
+}
+
+function nameOf(identity) {
+  const p = room && room.remoteParticipants.get(identity);
+  return p ? (p.name || identity) : identity;
+}
+
+function allow(identity) {
+  if (speaker && speaker !== identity) revoke(speaker);
+  speaker = identity;
+  queue.delete(identity);
+  sendHand(identity, 'allow');
+  room.startAudio().catch(() => {});
+  renderQueue();
+}
+
+function revoke(identity) {
+  sendHand(identity, 'revoke');
+  if (speaker === identity) speaker = null;
+  queue.delete(identity);
+  renderQueue();
+}
+
+function renderQueue() {
+  const ul = $('queue');
+  ul.innerHTML = '';
+  if (speaker && room && room.remoteParticipants.has(speaker)) {
+    const li = document.createElement('li'); li.className = 'speaking';
+    const sp = document.createElement('span'); sp.textContent = '🎤 ' + nameOf(speaker) + ' — gapiryapti';
+    const b = document.createElement('button'); b.className = 'danger'; b.textContent = 'Yopish';
+    b.onclick = () => revoke(speaker);
+    li.append(sp, b); ul.appendChild(li);
+  } else { speaker = null; }
+  const items = [...queue.entries()].sort((a, b) => a[1] - b[1]);
+  items.forEach(([id], i) => {
+    const li = document.createElement('li');
+    const sp = document.createElement('span'); sp.textContent = '✋ ' + nameOf(id) + ' — ' + (i + 1) + '-navbat';
+    const b = document.createElement('button'); b.className = 'ok'; b.textContent = "So'z berish";
+    b.onclick = () => allow(id);
+    li.append(sp, b); ul.appendChild(li);
+  });
+  $('qcount').textContent = items.length;
+  $('qempty').classList.toggle('hidden', items.length > 0 || !!speaker);
+}
+
+function onData(payload, participant, kind, topic) {
+  if (topic !== HAND_TOPIC || !participant) return;
+  let msg; try { msg = JSON.parse(dec.decode(payload)); } catch { return; }
+  const id = participant.identity;
+  if (msg.type === 'raise') { if (!queue.has(id) && speaker !== id) queue.set(id, Date.now()); }
+  if (msg.type === 'lower') { queue.delete(id); if (speaker === id) speaker = null; }
+  renderQueue();
+}
+
+const audioBox = document.createElement('div');
+audioBox.style.display = 'none';
+document.body.appendChild(audioBox);
+function onTrackSubscribed(track) {
+  if (track.kind === 'audio') { const el = track.attach(); audioBox.appendChild(el); }
+}
+function onTrackUnsubscribed(track) { track.detach().forEach(el => el.remove()); }
+
+function onLeft(p) {
+  queue.delete(p.identity);
+  if (speaker === p.identity) speaker = null;
+  renderQueue(); renderStudents();
+}
 
 const canShareScreen = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 if (!canShareScreen) {
@@ -164,7 +252,10 @@ $('start').onclick = async () => {
       videoCaptureDefaults: { resolution: LK.VideoPresets.h720.resolution } });
     room
       .on(LK.RoomEvent.ParticipantConnected, renderStudents)
-      .on(LK.RoomEvent.ParticipantDisconnected, renderStudents)
+      .on(LK.RoomEvent.ParticipantDisconnected, onLeft)
+      .on(LK.RoomEvent.DataReceived, onData)
+      .on(LK.RoomEvent.TrackSubscribed, onTrackSubscribed)
+      .on(LK.RoomEvent.TrackUnsubscribed, onTrackUnsubscribed)
       .on(LK.RoomEvent.LocalTrackPublished, refresh)
       .on(LK.RoomEvent.LocalTrackUnpublished, refresh)
       .on(LK.RoomEvent.TrackMuted, refresh)
@@ -173,6 +264,7 @@ $('start').onclick = async () => {
       .on(LK.RoomEvent.Reconnected, () => setStatus('Dars davom etmoqda', true))
       .on(LK.RoomEvent.Disconnected, () => { setStatus('Dars tugadi'); });
     await room.connect(url, token);
+    room.startAudio().catch(() => {});
     $('setup').classList.add('hidden');
     $('lesson').classList.remove('hidden');
     setStatus('Dars davom etmoqda: ' + $('room').selectedOptions[0].text, true);
@@ -197,6 +289,7 @@ $('end').onclick = async () => {
   if (!confirm('Darsni tugatasizmi?')) return;
   await room.disconnect();
   room = null;
+  queue.clear(); speaker = null; renderQueue();
   $('lesson').classList.add('hidden');
   $('setup').classList.remove('hidden');
   $('start').disabled = false;

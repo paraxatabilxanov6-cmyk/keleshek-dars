@@ -1,15 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../config.dart';
+import '../services/hand_protocol.dart';
 import '../services/token_service.dart';
 import '../theme.dart';
 
 enum _Status { connecting, connected, reconnecting, failed, ended }
 
+/// O'quvchining "qo'l ko'tarish" holati.
+enum _Hand { down, up, speaking }
+
 /// Dars xonasi: o'qituvchining videosi, ekrani va ovozi.
-/// O'quvchining kamerasi va mikrofoni o'chiq.
+/// O'quvchining kamerasi o'chiq; mikrofon faqat o'qituvchi so'z berganda yoqiladi.
 class LessonRoomScreen extends StatefulWidget {
   final String studentName;
   final String lessonTitle;
@@ -31,6 +37,9 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
   EventsListener<RoomEvent>? _listener;
   _Status _status = _Status.connecting;
   String? _error;
+  _Hand _hand = _Hand.down;
+  bool _fullscreen = false;
+  final _zoom = TransformationController();
 
   @override
   void initState() {
@@ -43,8 +52,12 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
     setState(() {
       _status = _Status.connecting;
       _error = null;
+      _hand = _Hand.down;
     });
     try {
+      // Mikrofon ruxsatini oldindan so'raymiz (so'z berilganda kerak bo'ladi).
+      await Permission.microphone.request();
+
       final details = await fetchConnectionDetails(
         roomName: widget.roomName,
         participantName: widget.studentName,
@@ -58,8 +71,19 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
         setState(() {
           if (event is RoomReconnectingEvent) _status = _Status.reconnecting;
           if (event is RoomReconnectedEvent) _status = _Status.connected;
-          if (event is RoomDisconnectedEvent) _status = _Status.ended;
+          if (event is RoomDisconnectedEvent) {
+            _status = _Status.ended;
+            _hand = _Hand.down;
+          }
         });
+      });
+      listener.on<DataReceivedEvent>((event) {
+        if (event.topic != kHandTopic) return;
+        final from = event.participant?.identity ?? '';
+        if (!from.startsWith(kTeacherIdentityPrefix)) return;
+        final type = parseHandMessage(event.data);
+        if (type == 'allow') _startSpeaking();
+        if (type == 'revoke') _stopSpeaking(notifyTeacher: false);
       });
       await room.connect(details.serverUrl, details.token);
       try {
@@ -83,9 +107,85 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
     }
   }
 
+  Future<void> _send(String type) async {
+    final lp = _room?.localParticipant;
+    if (lp == null) return;
+    try {
+      await lp.publishData(handMessage(type), reliable: true, topic: kHandTopic);
+    } catch (_) {}
+  }
+
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _onHandPressed() async {
+    if (_status != _Status.connected) return;
+    switch (_hand) {
+      case _Hand.down:
+        final mic = await Permission.microphone.request();
+        if (!mic.isGranted) {
+          _toast("Savol berish uchun mikrofonga ruxsat bering (Sozlamalar → Ilovalar → Keleshek Dars)");
+          return;
+        }
+        setState(() => _hand = _Hand.up);
+        await _send('raise');
+        _toast("Qo'lingiz ko'tarildi. O'qituvchi so'z berishini kuting.");
+        break;
+      case _Hand.up:
+        setState(() => _hand = _Hand.down);
+        await _send('lower');
+        break;
+      case _Hand.speaking:
+        await _stopSpeaking(notifyTeacher: true);
+        break;
+    }
+  }
+
+  Future<void> _startSpeaking() async {
+    final lp = _room?.localParticipant;
+    if (lp == null) return;
+    try {
+      await lp.setMicrophoneEnabled(true);
+      if (mounted) setState(() => _hand = _Hand.speaking);
+      _toast("🎤 O'qituvchi sizga so'z berdi. Savolingizni bering!");
+    } catch (e) {
+      _toast("Mikrofonni yoqib bo'lmadi");
+      await _send('lower');
+      if (mounted) setState(() => _hand = _Hand.down);
+    }
+  }
+
+  Future<void> _stopSpeaking({required bool notifyTeacher}) async {
+    try {
+      await _room?.localParticipant?.setMicrophoneEnabled(false);
+    } catch (_) {}
+    if (notifyTeacher) await _send('lower');
+    if (mounted) setState(() => _hand = _Hand.down);
+  }
+
+  Future<void> _setFullscreen(bool value) async {
+    _zoom.value = Matrix4.identity();
+    setState(() => _fullscreen = value);
+    if (value) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations(
+          [DeviceOrientation.portraitUp]);
+    }
+  }
+
   @override
   void dispose() {
     WakelockPlus.disable();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    _zoom.dispose();
     _listener?.dispose();
     final room = _room;
     if (room != null) {
@@ -120,43 +220,37 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
         1;
   }
 
-  Widget _videoArea() {
+  /// Video bo'lmasa — holat haqida yozuv; bo'lsa — null.
+  Widget? _infoWidget() {
     switch (_status) {
       case _Status.connecting:
         return const _Info(
-          icon: Icons.wifi_tethering,
-          text: 'Darsga ulanmoqda...',
-          spinner: true,
-        );
+            icon: Icons.wifi_tethering,
+            text: 'Darsga ulanmoqda...',
+            spinner: true);
       case _Status.reconnecting:
         return const _Info(
-          icon: Icons.wifi_off,
-          text: 'Internet uzildi, qayta ulanmoqda...',
-          spinner: true,
-        );
+            icon: Icons.wifi_off,
+            text: 'Internet uzildi, qayta ulanmoqda...',
+            spinner: true);
       case _Status.failed:
         return _Info(
           icon: Icons.error_outline,
           text: "Ulanib bo'lmadi. Internetni tekshirib, qayta urinib ko'ring.",
           detail: _error,
           action: ElevatedButton(
-            onPressed: _connect,
-            child: const Text('Qayta urinish'),
-          ),
+              onPressed: _connect, child: const Text('Qayta urinish')),
         );
       case _Status.ended:
         return _Info(
           icon: Icons.call_end,
           text: 'Aloqa tugadi',
           action: ElevatedButton(
-            onPressed: _connect,
-            child: const Text('Qayta ulanish'),
-          ),
+              onPressed: _connect, child: const Text('Qayta ulanish')),
         );
       case _Status.connected:
         break;
     }
-
     final teacher = _teacher;
     if (teacher == null) {
       return const _Info(
@@ -164,31 +258,46 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
         text: "O'qituvchi hali darsga kirmadi.\nBiroz kuting...",
       );
     }
-    final screen = _track(teacher, TrackSource.screenShareVideo);
-    final camera = _track(teacher, TrackSource.camera);
-    final main = screen ?? camera;
-    if (main == null) {
+    final t = _track(teacher, TrackSource.screenShareVideo) ??
+        _track(teacher, TrackSource.camera);
+    if (t == null) {
       return const _Info(
         icon: Icons.mic,
         text: "O'qituvchi kamerasi o'chiq.\nOvozni eshitib turing.",
       );
     }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: Container(
-              color: Colors.black,
-              child: VideoTrackRenderer(main, key: ValueKey(main.sid)),
+    return null;
+  }
+
+  /// Kattalashtirsa bo'ladigan video (ikki barmoq bilan).
+  Widget _zoomableVideo() {
+    final teacher = _teacher!;
+    final screen = _track(teacher, TrackSource.screenShareVideo);
+    final camera = _track(teacher, TrackSource.camera);
+    final main = (screen ?? camera)!;
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            onDoubleTap: () => _zoom.value = Matrix4.identity(),
+            child: InteractiveViewer(
+              transformationController: _zoom,
+              minScale: 1,
+              maxScale: 6,
+              child: Container(
+                color: Colors.black,
+                child: VideoTrackRenderer(main, key: ValueKey(main.sid)),
+              ),
             ),
           ),
-          if (screen != null && camera != null)
-            Positioned(
-              right: 8,
-              bottom: 8,
-              width: 110,
-              height: 150,
+        ),
+        if (screen != null && camera != null)
+          Positioned(
+            right: 8,
+            bottom: 8,
+            width: _fullscreen ? 150 : 100,
+            height: _fullscreen ? 110 : 140,
+            child: IgnorePointer(
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(10),
                 child: Container(
@@ -197,6 +306,95 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
                 ),
               ),
             ),
+          ),
+        Positioned(
+          top: 8,
+          right: 8,
+          child: Material(
+            color: Colors.black45,
+            shape: const CircleBorder(),
+            child: IconButton(
+              tooltip: _fullscreen ? 'Kichraytirish' : "To'liq ekran",
+              color: Colors.white,
+              icon: Icon(
+                  _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen),
+              onPressed: () => _setFullscreen(!_fullscreen),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _handButton({bool compact = false}) {
+    final String label;
+    final Widget icon;
+    final Color bg;
+    final Color fg;
+    switch (_hand) {
+      case _Hand.down:
+        label = compact ? "Savol" : "Savol berish (qo'l ko'tarish)";
+        icon = const Text('✋', style: TextStyle(fontSize: 20));
+        bg = kGold;
+        fg = kNavy;
+        break;
+      case _Hand.up:
+        label = compact ? 'Kutyapman...' : "Qo'lni tushirish (kutyapman...)";
+        icon = const Text('✋', style: TextStyle(fontSize: 20));
+        bg = Colors.white;
+        fg = kNavy;
+        break;
+      case _Hand.speaking:
+        label = compact ? 'Tugatdim' : "🎤 Gapiryapsiz — Tugatdim";
+        icon = const Icon(Icons.mic);
+        bg = Colors.green.shade600;
+        fg = Colors.white;
+        break;
+    }
+    return ElevatedButton.icon(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: bg,
+        foregroundColor: fg,
+        minimumSize: compact ? const Size(0, 44) : const Size.fromHeight(52),
+      ),
+      onPressed: _status == _Status.connected ? _onHandPressed : null,
+      icon: icon,
+      label: Text(label),
+    );
+  }
+
+  Widget _micLine() {
+    final speaking = _hand == _Hand.speaking;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(speaking ? Icons.mic : Icons.mic_off,
+            color: speaking ? Colors.greenAccent : Colors.white54, size: 18),
+        const SizedBox(width: 6),
+        Text(
+          speaking
+              ? 'Mikrofoningiz yoqiq — hamma sizni eshityapti'
+              : _hand == _Hand.up
+                  ? "Qo'lingiz ko'tarilgan, navbatingizni kuting"
+                  : "Mikrofoningiz o'chiq",
+          style: TextStyle(
+              color: speaking ? Colors.greenAccent : Colors.white54),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFullscreen() {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          Positioned.fill(child: _zoomableVideo()),
+          Positioned(
+            left: 12,
+            bottom: 12,
+            child: SafeArea(child: _handButton(compact: true)),
+          ),
         ],
       ),
     );
@@ -204,6 +402,16 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final info = _infoWidget();
+    if (_fullscreen && info == null) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _setFullscreen(false);
+        },
+        child: _buildFullscreen(),
+      );
+    }
     final live = _status == _Status.connected;
     return Scaffold(
       backgroundColor: kNavy,
@@ -230,43 +438,27 @@ class _LessonRoomScreenState extends State<LessonRoomScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: Container(
-                  decoration: BoxDecoration(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
                     color: Colors.black26,
-                    borderRadius: BorderRadius.circular(16),
+                    child: info ?? _zoomableVideo(),
                   ),
-                  child: _videoArea(),
                 ),
               ),
-              const SizedBox(height: 10),
-              const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.mic_off, color: Colors.white54, size: 18),
-                  SizedBox(width: 6),
-                  Text(
-                    "Mikrofoningiz o'chiq",
-                    style: TextStyle(color: Colors.white54),
+              if (info == null)
+                const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                    "Kattalashtirish: ikki barmoq bilan • Qaytarish: ikki marta bosing",
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white38, fontSize: 12),
                   ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kGold,
-                  foregroundColor: kNavy,
                 ),
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content:
-                          Text("Qo'l ko'tarish keyingi bosqichda ishlaydi"),
-                    ),
-                  );
-                },
-                icon: const Text('✋', style: TextStyle(fontSize: 20)),
-                label: const Text("Savol berish (qo'l ko'tarish)"),
-              ),
+              const SizedBox(height: 10),
+              _micLine(),
+              const SizedBox(height: 10),
+              _handButton(),
               const SizedBox(height: 10),
               OutlinedButton(
                 style: OutlinedButton.styleFrom(
