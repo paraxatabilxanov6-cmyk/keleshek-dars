@@ -14,7 +14,6 @@ dependencies:
   http: ^1.2.0
   wakelock_plus: ^1.2.0
   permission_handler: ^11.3.0
-  ota_update: ^6.0.0
 
 dev_dependencies:
   flutter_test:

@@ -1,14 +1,17 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:ota_update/ota_update.dart';
 
 import '../theme.dart';
 
 /// Ilovaning joriy versiyasi (GitHub'dagi yig'ish raqami).
 const int kBuildNumber = int.fromEnvironment('BUILD_NUMBER');
+
+const _ch = MethodChannel('keleshek/focus');
 
 const String _latestUrl =
     'https://api.github.com/repos/paraxatabilxanov6-cmyk/keleshek-dars/releases/latest';
@@ -36,7 +39,7 @@ Future<UpdateInfo?> checkForUpdate() async {
     // Telefon turiga mos APK: 64-bit — keleshek-dars.apk, eski 32-bit — ...-eski-telefon.apk
     String abi = '';
     try {
-      abi = await const MethodChannel('keleshek/focus').invokeMethod<String>('abi') ?? '';
+      abi = await _ch.invokeMethod<String>('abi') ?? '';
     } catch (_) {}
     final wanted = abi.contains('arm64') || abi.isEmpty
         ? 'keleshek-dars.apk'
@@ -95,46 +98,84 @@ class _DownloadDialogState extends State<_DownloadDialog> {
   double? _progress;
   String _text = 'Yuklab olinmoqda...';
   bool _done = false;
+  bool _needPermission = false;
+  String? _file;
 
   @override
   void initState() {
     super.initState();
-    try {
-      OtaUpdate()
-          .execute(widget.url, destinationFilename: 'keleshek-dars.apk')
-          .listen(
-        (event) {
-          if (!mounted) return;
-          setState(() {
-            switch (event.status) {
-              case OtaStatus.DOWNLOADING:
-                final v = double.tryParse(event.value ?? '');
-                _progress = v == null ? null : v / 100;
-                _text = 'Yuklab olinmoqda... ${event.value ?? ''}%';
-                break;
-              case OtaStatus.INSTALLING:
-                _progress = 1;
-                _text = "O'rnatish oynasi ochildi — \"Yangilash\"ni bosing.";
-                _done = true;
-                break;
-              default:
-                _text = "Yangilab bo'lmadi. Internetni tekshirib, keyinroq qayta urinib ko'ring.";
-                _done = true;
-            }
-          });
-        },
-        onError: (_) {
-          if (!mounted) return;
-          setState(() {
-            _text = "Yangilab bo'lmadi. Keyinroq qayta urinib ko'ring.";
-            _done = true;
-          });
-        },
-      );
-    } catch (_) {
-      _text = "Yangilab bo'lmadi.";
+    _download();
+  }
+
+  void _fail([String text = "Yangilab bo'lmadi. Internetni tekshirib, keyinroq qayta urinib ko'ring."]) {
+    if (!mounted) return;
+    setState(() {
+      _text = text;
       _done = true;
+    });
+  }
+
+  Future<void> _download() async {
+    try {
+      final path = await _ch.invokeMethod<String>('updateFilePath');
+      if (path == null) return _fail();
+      final client = http.Client();
+      final res = await client.send(http.Request('GET', Uri.parse(widget.url)));
+      if (res.statusCode != 200) {
+        client.close();
+        return _fail();
+      }
+      final total = res.contentLength ?? 0;
+      final sink = File(path).openWrite();
+      var got = 0;
+      var lastPct = -1;
+      await for (final chunk in res.stream) {
+        sink.add(chunk);
+        got += chunk.length;
+        final pct = total > 0 ? got * 100 ~/ total : -1;
+        if (pct != lastPct && total > 0 && mounted) {
+          lastPct = pct;
+          setState(() {
+            _progress = got / total;
+            _text = 'Yuklab olinmoqda... ${(got * 100 / total).toStringAsFixed(0)}%';
+          });
+        }
+      }
+      await sink.close();
+      client.close();
+      _file = path;
+      await _install();
+    } catch (_) {
+      _fail();
     }
+  }
+
+  Future<void> _install() async {
+    final path = _file;
+    if (path == null) return;
+    final can = await _ch.invokeMethod<bool>('canInstall') ?? true;
+    if (!can) {
+      if (!mounted) return;
+      setState(() {
+        _progress = 1;
+        _needPermission = true;
+        _text = "Android bir marta ruxsat so'raydi: ochilgan oynada "
+            "\"Ushbu manbadan ruxsat berish\"ni yoqing, keyin ilovaga qaytib "
+            "\"O'rnatish\"ni bosing.";
+      });
+      await _ch.invokeMethod('openInstallSettings');
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _needPermission = false;
+        _progress = 1;
+        _text = "O'rnatish oynasi ochilmoqda — \"Yangilash\" yoki \"O'rnatish\"ni bosing.";
+      });
+    }
+    final ok = await _ch.invokeMethod<bool>('installApk', path) ?? false;
+    if (!ok) return _fail("O'rnatib bo'lmadi. Keyinroq qayta urinib ko'ring.");
+    if (mounted) setState(() => _done = true);
   }
 
   @override
@@ -151,7 +192,12 @@ class _DownloadDialogState extends State<_DownloadDialog> {
         ],
       ),
       actions: [
-        if (_done)
+        if (_needPermission)
+          FilledButton(
+            onPressed: _install,
+            child: const Text("O'rnatish"),
+          ),
+        if (_done || _needPermission)
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Yopish'),
