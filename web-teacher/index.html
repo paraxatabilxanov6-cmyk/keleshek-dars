@@ -6,6 +6,7 @@
 <title>Keleshek Dars — O'qituvchi oynasi</title>
 <link rel="icon" href="logo.png">
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+<script src="board.js"></script>
 <style>
   :root { --navy:#0D2244; --gold:#D9A441; --bg:#F4F6FA; }
   * { box-sizing:border-box; }
@@ -44,6 +45,27 @@
   .ok { background:#1f9d55; color:#fff; }
   .empty { color:#888; font-size:14px; margin:6px 0 0; }
   .note { font-size:13px; color:#777; margin-top:8px; }
+  .board-btn { background:#e9f0ff; color:var(--navy); }
+  #boardOverlay { position:fixed; inset:0; background:#e9edf4; z-index:50; display:flex; flex-direction:column; }
+  #boardOverlay.hidden { display:none; }
+  .bhead { display:flex; align-items:center; gap:8px; padding:4px 10px; background:var(--navy); color:#fff; padding-top:max(6px, env(safe-area-inset-top)); }
+  .bhead strong { flex:1; font-size:15px; }
+  .bhead button { padding:6px 10px; font-size:13px; }
+  .bhead .live { margin-left:0; }
+  #boardArea { flex:1; display:flex; flex-direction:column; min-height:0; }
+  .bbar { display:flex; flex-wrap:nowrap; overflow-x:auto; gap:6px; padding:5px 8px; background:#fff; border-bottom:1px solid #d9dee8; align-items:center; -webkit-overflow-scrolling:touch; }
+  .bbar select.bbtn { width:auto; flex:none; padding:6px 8px; }
+  .bbar > * { flex:none; }
+  .bbtn { padding:4px 8px; font-size:16px; border-radius:10px; border:1px solid #d5d9e2; background:#f6f7fb; min-width:36px; min-height:34px; }
+  .bbtn.on { outline:3px solid var(--gold); background:#fff7e6; }
+  .bcolor { width:34px; min-width:34px; border:2px solid #fff; box-shadow:0 0 0 1px #ccc; }
+  .bpage { font-size:14px; color:#555; padding:0 4px; }
+  .bwrap { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:8px; padding-bottom:max(8px, env(safe-area-inset-bottom)); }
+  .bcanvas { background:#fff; border-radius:8px; box-shadow:0 2px 10px rgba(0,0,0,.12); touch-action:none; display:block; }
+  .bhint { display:none; text-align:center; color:#667; font-size:14px; padding:6px 0 18px; }
+  @media (orientation: portrait) { .bhint { display:block; } }
+  .bpip { position:fixed; right:12px; bottom:12px; width:110px; border-radius:10px; overflow:hidden; border:2px solid var(--gold); background:#000; z-index:51; }
+  .bpip video { width:100%; display:block; }
 </style>
 </head>
 <body>
@@ -70,6 +92,7 @@
       <div class="controls">
         <button class="ghost" id="cam">📷 Kamera</button>
         <button class="ghost" id="mic">🎤 Mikrofon</button>
+        <button class="board-btn" id="boardBtn">📝 Doska</button>
         <button class="gold" id="screen">🖥 Ekranni ulashish</button>
         <button class="danger" id="end">Darsni tugatish</button>
       </div>
@@ -88,6 +111,16 @@
     <p class="note">🔕 — xabarnomalar o'chirilgan &nbsp; 📌 — ekran qulflangan &nbsp; ⚠️ — e'tibor bering</p>
   </aside>
 </main>
+
+<div id="boardOverlay" class="hidden">
+  <div class="bhead">
+    <strong>📝 Doska <span class="live">JONLI</span></strong>
+    <button class="ghost" id="bMic">🎤</button>
+    <button class="danger" id="boardClose">Doskani yopish</button>
+  </div>
+  <div id="boardArea"></div>
+  <div class="bhint">📱 Telefonni yotqizsangiz, doska kattaroq bo'ladi</div>
+</div>
 
 <script>
 const TOKEN_SERVER_ID = '__LIVEKIT_TOKEN_SERVER_ID__'; // joylashda GitHub sirli o'zgaruvchisidan qo'yiladi
@@ -298,12 +331,51 @@ $('cam').onclick = async () => { const lp = room.localParticipant; await lp.setC
 $('mic').onclick = async () => { const lp = room.localParticipant; await lp.setMicrophoneEnabled(!lp.isMicrophoneEnabled); refresh(); };
 $('screen').onclick = async () => {
   const lp = room.localParticipant;
+  if (KeleshekBoard.isLive()) await closeBoard();
   try { await lp.setScreenShareEnabled(!lp.isScreenShareEnabled, { audio: false }); }
   catch (e) { /* foydalanuvchi bekor qildi */ }
   refresh();
 };
+let boardBuilt = false;
+let boardPip = null;
+async function openBoard() {
+  if (!room) return;
+  const lp = room.localParticipant;
+  if (lp.isScreenShareEnabled) { try { await lp.setScreenShareEnabled(false); } catch (e) {} }
+  if (!boardBuilt) { KeleshekBoard.buildUI($('boardArea')); boardBuilt = true; }
+  $('boardOverlay').classList.remove('hidden');
+  requestAnimationFrame(() => KeleshekBoard.fit());
+  try { await KeleshekBoard.publish(room); }
+  catch (e) { alert("Doskani uzatib bo'lmadi: " + e.message); }
+  // o'qituvchi o'z kamerasini kichik oynada ko'rib turadi
+  const cam = lp.getTrackPublication(LK.Track.Source.Camera);
+  if (boardPip) boardPip.remove();
+  if (cam && cam.track && !cam.isMuted) {
+    boardPip = document.createElement('div'); boardPip.className = 'bpip';
+    const v = cam.track.attach(); v.muted = true; v.playsInline = true;
+    boardPip.appendChild(v); document.body.appendChild(boardPip);
+  }
+  syncBoardMic();
+}
+async function closeBoard() {
+  $('boardOverlay').classList.add('hidden');
+  if (boardPip) { boardPip.remove(); boardPip = null; }
+  await KeleshekBoard.unpublish(room);
+  refresh();
+}
+function syncBoardMic() {
+  if (!room) return;
+  const on = room.localParticipant.isMicrophoneEnabled;
+  $('bMic').textContent = on ? '🎤 Yoqiq' : "🎤 O'chiq";
+  $('bMic').classList.toggle('off', !on);
+}
+$('boardBtn').onclick = openBoard;
+$('boardClose').onclick = closeBoard;
+$('bMic').onclick = async () => { const lp = room.localParticipant; await lp.setMicrophoneEnabled(!lp.isMicrophoneEnabled); syncBoardMic(); refresh(); };
+
 $('end').onclick = async () => {
   if (!confirm('Darsni tugatasizmi?')) return;
+  if (KeleshekBoard.isLive()) await closeBoard();
   await room.disconnect();
   room = null;
   queue.clear(); states.clear(); speaker = null; renderQueue();
