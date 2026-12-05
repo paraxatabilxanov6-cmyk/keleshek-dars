@@ -31,8 +31,12 @@ jobs:
       - name: Ilova nomi
         run: |
           sed -i 's/android:label="[^"]*"/android:label="Keleshek Dars"/' android/app/src/main/AndroidManifest.xml
-          grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml || \
-            sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          M=android/app/src/main/AndroidManifest.xml
+          for perm in INTERNET ACCESS_NETWORK_STATE CHANGE_NETWORK_STATE MODIFY_AUDIO_SETTINGS RECORD_AUDIO BLUETOOTH_CONNECT WAKE_LOCK; do
+            grep -q "android.permission.$perm\"" $M || \
+              sed -i "s#<application#<uses-permission android:name=\"android.permission.$perm\"/>\n    <application#" $M
+          done
+          cat $M
 
       - run: flutter pub get
 
@@ -43,7 +47,7 @@ jobs:
         run: flutter test
 
       - name: APK yig'ish
-        run: flutter build apk --release
+        run: flutter build apk --release --dart-define=LIVEKIT_TOKEN_SERVER_ID=${{ secrets.LIVEKIT_TOKEN_SERVER_ID }}
 
       - name: APK nomini o'zgartirish
         run: cp build/app/outputs/flutter-apk/app-release.apk keleshek-dars.apk

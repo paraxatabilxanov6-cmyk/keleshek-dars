@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Keleshek Dars — O'qituvchi oynasi</title>
+<link rel="icon" href="logo.png">
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+<style>
+  :root { --navy:#0D2244; --gold:#D9A441; --bg:#F4F6FA; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:#1b2333; }
+  header { background:var(--navy); color:#fff; display:flex; align-items:center; gap:12px; padding:10px 16px; }
+  header img { height:44px; background:#fff; border-radius:8px; padding:2px; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  main { max-width:1100px; margin:0 auto; padding:16px; display:grid; gap:16px; grid-template-columns:1fr; }
+  @media (min-width:900px){ main { grid-template-columns:2fr 1fr; } }
+  .card { background:#fff; border-radius:16px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  label { font-size:14px; color:#555; display:block; margin-bottom:6px; }
+  select, button { font-size:16px; border-radius:12px; padding:12px 14px; border:1px solid #d5d9e2; }
+  select { width:100%; background:#fff; }
+  button { border:none; cursor:pointer; font-weight:600; }
+  .primary { background:var(--navy); color:#fff; width:100%; }
+  .gold { background:var(--gold); color:var(--navy); }
+  .danger { background:#d63b3b; color:#fff; }
+  .ghost { background:#eef1f6; color:var(--navy); }
+  .ghost.off { background:#ffe3e3; color:#b02525; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .controls button { flex:1 1 140px; }
+  .stage { position:relative; background:#0b1222; border-radius:14px; aspect-ratio:16/9; overflow:hidden; display:flex; align-items:center; justify-content:center; color:#9aa6bd; }
+  .stage video { width:100%; height:100%; object-fit:contain; }
+  .stage .pip { position:absolute; right:10px; bottom:10px; width:28%; max-width:220px; border-radius:10px; overflow:hidden; border:2px solid var(--gold); background:#000; }
+  .stage .pip video { object-fit:cover; display:block; }
+  .status { font-size:14px; margin-top:10px; color:#555; }
+  .live { display:inline-block; background:#d63b3b; color:#fff; font-size:12px; font-weight:700; border-radius:6px; padding:2px 8px; margin-left:6px; }
+  ul { list-style:none; padding:0; margin:8px 0 0; max-height:60vh; overflow:auto; }
+  li { padding:8px 10px; border-radius:10px; background:#f6f7fb; margin-bottom:6px; font-size:15px; }
+  .hidden { display:none; }
+  .note { font-size:13px; color:#777; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="Keleshek oqıw orayı">
+  <h1>O'qituvchi oynasi</h1>
+</header>
+
+<main>
+  <section class="card">
+    <div id="setup">
+      <label for="room">Dars</label>
+      <select id="room">
+        <option value="sinov">Sinov darsi</option>
+        <option value="matematika">Matematika (asosiy dars)</option>
+      </select>
+      <div class="controls"><button class="primary" id="start">Darsni boshlash</button></div>
+      <p class="note">Brauzer kamera va mikrofonga ruxsat so'raydi — "Ruxsat berish"ni bosing.</p>
+    </div>
+
+    <div id="lesson" class="hidden">
+      <div class="stage" id="stage"><span>Kamera yoqilmoqda...</span></div>
+      <div class="status" id="status"></div>
+      <div class="controls">
+        <button class="ghost" id="cam">📷 Kamera</button>
+        <button class="ghost" id="mic">🎤 Mikrofon</button>
+        <button class="gold" id="screen">🖥 Ekranni ulashish</button>
+        <button class="danger" id="end">Darsni tugatish</button>
+      </div>
+      <p class="note" id="screenNote"></p>
+    </div>
+  </section>
+
+  <aside class="card">
+    <strong>Darsdagi o'quvchilar: <span id="count">0</span></strong>
+    <ul id="students"></ul>
+  </aside>
+</main>
+
+<script>
+const TOKEN_SERVER_ID = '__LIVEKIT_TOKEN_SERVER_ID__'; // joylashda GitHub sirli o'zgaruvchisidan qo'yiladi
+const TOKEN_URL = 'https://cloud-api.livekit.io/api/v2/sandbox/connection-details';
+const LK = window.LivekitClient;
+const $ = (id) => document.getElementById(id);
+let room = null;
+
+const canShareScreen = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+if (!canShareScreen) {
+  $('screen').classList.add('hidden');
+  $('screenNote').textContent = "Ekranni ulashish faqat kompyuterda ishlaydi. Telefonda kamerani qog'ozga qaratib yozib ko'rsating.";
+}
+
+async function getConnection(roomName) {
+  const identity = 'oqituvchi-' + Math.random().toString(36).slice(2, 8);
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sandbox-ID': TOKEN_SERVER_ID },
+    body: JSON.stringify({
+      room_name: roomName, participant_name: "O'qituvchi", participant_identity: identity,
+      roomName: roomName, participantName: "O'qituvchi",
+    }),
+  });
+  if (!res.ok) throw new Error('Server javobi: ' + res.status);
+  const d = await res.json();
+  return { url: d.server_url || d.serverUrl, token: d.participant_token || d.participantToken };
+}
+
+function setStatus(text, live) {
+  $('status').innerHTML = text + (live ? '<span class="live">JONLI</span>' : '');
+}
+
+function renderStudents() {
+  const list = $('students');
+  list.innerHTML = '';
+  if (!room) { $('count').textContent = '0'; return; }
+  const students = [...room.remoteParticipants.values()].filter(p => !p.identity.startsWith('oqituvchi'));
+  $('count').textContent = students.length;
+  students.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  for (const p of students) {
+    const li = document.createElement('li');
+    li.textContent = p.name || p.identity;
+    list.appendChild(li);
+  }
+}
+
+function renderStage() {
+  const stage = $('stage');
+  stage.innerHTML = '';
+  if (!room) return;
+  const lp = room.localParticipant;
+  const cam = lp.getTrackPublication(LK.Track.Source.Camera);
+  const scr = lp.getTrackPublication(LK.Track.Source.ScreenShare);
+  const camTrack = cam && !cam.isMuted ? cam.track : null;
+  const scrTrack = scr ? scr.track : null;
+  const main = scrTrack || camTrack;
+  if (!main) { stage.innerHTML = "<span>Kamera o'chiq — o'quvchilar faqat ovozingizni eshitadi</span>"; return; }
+  const v = main.attach(); v.muted = true; v.playsInline = true;
+  stage.appendChild(v);
+  if (scrTrack && camTrack) {
+    const pip = document.createElement('div'); pip.className = 'pip';
+    const cv = camTrack.attach(); cv.muted = true; cv.playsInline = true;
+    pip.appendChild(cv); stage.appendChild(pip);
+  }
+}
+
+function renderButtons() {
+  if (!room) return;
+  const lp = room.localParticipant;
+  $('cam').classList.toggle('off', !lp.isCameraEnabled);
+  $('cam').textContent = lp.isCameraEnabled ? '📷 Kamerani o\'chirish' : '📷 Kamerani yoqish';
+  $('mic').classList.toggle('off', !lp.isMicrophoneEnabled);
+  $('mic').textContent = lp.isMicrophoneEnabled ? '🎤 Mikrofonni o\'chirish' : '🎤 Mikrofonni yoqish';
+  $('screen').textContent = lp.isScreenShareEnabled ? '🖥 Ulashishni to\'xtatish' : '🖥 Ekranni ulashish';
+}
+
+function refresh() { renderStage(); renderButtons(); renderStudents(); }
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  $('start').textContent = 'Ulanmoqda...';
+  try {
+    const roomName = $('room').value;
+    const { url, token } = await getConnection(roomName);
+    room = new LK.Room({ adaptiveStream: true, dynacast: true,
+      videoCaptureDefaults: { resolution: LK.VideoPresets.h720.resolution } });
+    room
+      .on(LK.RoomEvent.ParticipantConnected, renderStudents)
+      .on(LK.RoomEvent.ParticipantDisconnected, renderStudents)
+      .on(LK.RoomEvent.LocalTrackPublished, refresh)
+      .on(LK.RoomEvent.LocalTrackUnpublished, refresh)
+      .on(LK.RoomEvent.TrackMuted, refresh)
+      .on(LK.RoomEvent.TrackUnmuted, refresh)
+      .on(LK.RoomEvent.Reconnecting, () => setStatus('Internet uzildi, qayta ulanmoqda...'))
+      .on(LK.RoomEvent.Reconnected, () => setStatus('Dars davom etmoqda', true))
+      .on(LK.RoomEvent.Disconnected, () => { setStatus('Dars tugadi'); });
+    await room.connect(url, token);
+    $('setup').classList.add('hidden');
+    $('lesson').classList.remove('hidden');
+    setStatus('Dars davom etmoqda: ' + $('room').selectedOptions[0].text, true);
+    await room.localParticipant.enableCameraAndMicrophone();
+    refresh();
+  } catch (e) {
+    alert("Ulanib bo'lmadi: " + e.message);
+    $('start').disabled = false;
+    $('start').textContent = 'Darsni boshlash';
+  }
+};
+
+$('cam').onclick = async () => { const lp = room.localParticipant; await lp.setCameraEnabled(!lp.isCameraEnabled); refresh(); };
+$('mic').onclick = async () => { const lp = room.localParticipant; await lp.setMicrophoneEnabled(!lp.isMicrophoneEnabled); refresh(); };
+$('screen').onclick = async () => {
+  const lp = room.localParticipant;
+  try { await lp.setScreenShareEnabled(!lp.isScreenShareEnabled, { audio: false }); }
+  catch (e) { /* foydalanuvchi bekor qildi */ }
+  refresh();
+};
+$('end').onclick = async () => {
+  if (!confirm('Darsni tugatasizmi?')) return;
+  await room.disconnect();
+  room = null;
+  $('lesson').classList.add('hidden');
+  $('setup').classList.remove('hidden');
+  $('start').disabled = false;
+  $('start').textContent = 'Darsni boshlash';
+  renderStudents();
+};
+</script>
+</body>
+</html>

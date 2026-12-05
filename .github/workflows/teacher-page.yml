@@ -1,0 +1,28 @@
+name: O'qituvchi oynasini joylash
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['web-teacher/**']
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Token server ID'ni qo'yish
+        run: sed -i "s/__LIVEKIT_TOKEN_SERVER_ID__/${{ secrets.LIVEKIT_TOKEN_SERVER_ID }}/" web-teacher/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web-teacher
+      - id: deployment
+        uses: actions/deploy-pages@v4

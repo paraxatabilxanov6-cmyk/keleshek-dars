@@ -53,6 +53,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
         builder: (_) => LessonRoomScreen(
           studentName: widget.name,
           lessonTitle: slot.lesson.title,
+          roomName: slot.lesson.roomName,
         ),
       ),
     );

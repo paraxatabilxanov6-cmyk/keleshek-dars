@@ -3,6 +3,9 @@
 class Lesson {
   final String title;
 
+  /// LiveKit xonasining nomi: o'qituvchi ham shu xonaga kiradi.
+  final String roomName;
+
   /// 1 = Dushanba ... 7 = Yakshanba (Dart'dagi DateTime.weekday kabi).
   final int weekday;
   final int hour;
@@ -14,6 +17,7 @@ class Lesson {
 
   const Lesson({
     required this.title,
+    this.roomName = 'matematika',
     required this.weekday,
     required this.hour,
     required this.minute,
@@ -52,6 +56,7 @@ const List<String> kGroups = [
 const List<Lesson> kLessons = [
   Lesson(
     title: 'Sinov darsi (har doim ochiq)',
+    roomName: 'sinov',
     weekday: 1,
     hour: 0,
     minute: 0,
